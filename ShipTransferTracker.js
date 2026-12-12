@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name          Planets.nu - Ship Transfer Tracker Plugin
 // @namespace     planetsnu/shipTransferTracker
-// @version       1.0
-// @date          2026-11-28
+// @version       1.1
+// @date          2026-12-11
 // @author        sphere300
 // @description   Adds a column to the ship to foreign ship transfer screen that shows what the target ship will hold after this turn's transfers
 // @include       http://planets.nu/*
@@ -26,8 +26,14 @@ each cargo row, the sum of:
 The total row shows the same sum over the cargo (and, when the target's cargo is known, the target's cargo hold).
 The column updates with every change made on the transfer screen.
 
+When the ship is at one of your own planets, a second column to the left of the ship's cargo shows the planet's
+cargo, with the planet icon above it. Once the ship has none of a resource left, transferring more of it loads it
+from the planet onto the ship and straight into the transfer. Taking a transfer back returns what came from the
+planet to the planet first. In deep space or at a foreign planet the column is not shown.
+
 Change log:
 1.0    Initial release [2026-11-28]
+1.1    Planet column: transfer from your planet through the ship once the ship runs out [2026-12-11]
 */
 function wrapper() { // wrapper for injection
 
@@ -36,7 +42,7 @@ function wrapper() { // wrapper for injection
 		return;
 	}
 
-	var plugin_version = 1.0;
+	var plugin_version = 1.1;
 
 	console.log("ShipTransferTracker plugin version: v" + plugin_version);
 
@@ -46,7 +52,9 @@ function wrapper() { // wrapper for injection
 		 * processload: executed whenever a turn is loaded, hooks the transfer screen once
 		 */
 		processload: function () {
-			vgap.plugins["shipTransferTrackerPlugin"].hookTransferScreen();
+			var plugin = vgap.plugins["shipTransferTrackerPlugin"];
+			plugin.drawn = {};
+			plugin.hookTransferScreen();
 		},
 
 		loaddashboard: function () {
@@ -85,6 +93,22 @@ function wrapper() { // wrapper for injection
 
 		color: "#ffff00",
 		unknownColor: "#999",
+		planetColor: "#ffffff",
+
+		// amounts drawn from the planet this session, by "shipId:targetId" then field, so taking a transfer back
+		// returns them to the planet first
+		drawn: {},
+
+		// transfer screen methods that move one resource, and the field they move
+		transferMethods: {
+			transferNeut: "neutronium",
+			transferDur: "duranium",
+			transferTrit: "tritanium",
+			transferMoly: "molybdenum",
+			transferMoney: "megacredits",
+			transferSupplies: "supplies",
+			transferClans: "clans"
+		},
 
 		// transfer screen row id -> ship cargo field (the transfer field is "transfer" + field)
 		rows: [
@@ -119,6 +143,14 @@ function wrapper() { // wrapper for injection
 			var originalRenderScreen = vgapTransferScreen.prototype.renderScreen;
 			vgapTransferScreen.prototype.renderScreen = function () {
 				var result = originalRenderScreen.apply(this, arguments);
+				// a re-render removes the hovered cell before its mouseleave fires
+				$("#ShipTransferTrackerPopup").hide();
+				try {
+					// the planet column first: it may move the form right, and the total column is placed after it
+					plugin.addPlanetColumn(this);
+				} catch (e) {
+					console.log("ShipTransferTracker: failed to add the planet column", e);
+				}
 				try {
 					plugin.addTotalColumn(this);
 				} catch (e) {
@@ -126,6 +158,202 @@ function wrapper() { // wrapper for injection
 				}
 				return result;
 			};
+
+			// a transfer of a resource the ship has none of left comes from the planet instead
+			Object.keys(plugin.transferMethods).forEach(function (name) {
+				var field = plugin.transferMethods[name];
+				var original = vgapTransferScreen.prototype[name];
+				if (typeof original != "function")
+					return;
+				vgapTransferScreen.prototype[name] = function (change) {
+					try {
+						if (plugin.transferViaPlanet(this, field, change, original))
+							return;
+					} catch (e) {
+						console.log("ShipTransferTracker: failed to transfer from the planet", e);
+					}
+					return original.apply(this, arguments);
+				};
+			});
+		},
+
+		/**
+		 * The planet a ship to foreign ship transfer can draw from: one of the player's planets at the ship's location.
+		 * Null in deep space, at a foreign planet, and for any other kind of transfer.
+		 */
+		sourcePlanet: function (screen) {
+			if (screen.transferType != "shipToOther" || !screen.from || screen.from.transfertargettype != 2)
+				return null;
+			var planet = vgap.planetAt(screen.from.x, screen.from.y);
+			if (!planet || planet.ownerid != vgap.player.id)
+				return null;
+			return planet;
+		},
+
+		/**
+		 * Handle a transfer through the planet: returns true when it was handled, false to let the game handle it.
+		 * Sending (change > 0) when the ship has none of the field left loads it from the planet onto the ship and
+		 * straight into the transfer. Taking back (change < 0) returns what was drawn from the planet to the planet
+		 * first, and the rest to the ship as usual.
+		 */
+		transferViaPlanet: function (screen, field, change, original) {
+			var plugin = vgap.plugins["shipTransferTrackerPlugin"];
+			if (!change)
+				return false;
+			var planet = plugin.sourcePlanet(screen);
+			if (!planet)
+				return false;
+
+			var key = screen.from.id + ":" + screen.to.id;
+			var drawn = plugin.drawn[key] || (plugin.drawn[key] = {});
+
+			if (change > 0) {
+				if (plugin.toNumber(screen.from[field]) > 0)
+					return false;
+				// only limited by the planet: the ship passes it straight on, so its hold does not limit the transfer
+				var amount = Math.min(change, plugin.toNumber(planet[field]));
+				if (!(amount > 0))
+					return false;
+				planet[field] = plugin.toNumber(planet[field]) - amount;
+				screen.to[field] = plugin.toNumber(screen.to[field]) + amount;
+				planet.changed = 1;
+				drawn[field] = (drawn[field] || 0) + amount;
+				screen.update();
+				return true;
+			}
+
+			var back = Math.min(-change, drawn[field] || 0, plugin.toNumber(screen.to[field]));
+			if (!(back > 0))
+				return false;
+			planet[field] = plugin.toNumber(planet[field]) + back;
+			screen.to[field] = plugin.toNumber(screen.to[field]) - back;
+			planet.changed = 1;
+			drawn[field] -= back;
+			var rest = -change - back;
+			if (rest > 0 && plugin.toNumber(screen.to[field]) > 0)
+				original.call(screen, -rest);
+			else
+				screen.update();
+			return true;
+		},
+
+		/**
+		 * Add a column to the left of the ship's cargo with the planet's cargo, and the planet icon above it,
+		 * when a ship at one of the player's planets transfers to a foreign ship
+		 */
+		addPlanetColumn: function (screen) {
+			var plugin = vgap.plugins["shipTransferTrackerPlugin"];
+			var planet = plugin.sourcePlanet(screen);
+			if (!planet)
+				return;
+			var form = $("#TransferScreen #tform");
+			if (form.length == 0)
+				return;
+
+			var tip = "On planet " + planet.id + ": " + planet.name +
+				". Once the ship has none left, transfers come from the planet.";
+			var panel = vgap.more;
+			var entries = [];
+			for (var i = 0; i < plugin.rows.length; i++) {
+				var r = plugin.rows[i];
+				if (r.field == "ammo")
+					continue;
+				var row = form.children("#" + r.id + ".formrow");
+				if (row.length == 0)
+					continue;
+				var rect = plugin.textRect(row.children(".firstval")[0] || row[0]);
+				var cell = plugin.addCell(rect, String(plugin.toNumber(planet[r.field])), tip, panel.offset().left);
+				cell.css({ color: plugin.planetColor, "pointer-events": "auto", cursor: "default" });
+				(function (row) { cell.on("click", function () { row.click(); }); })(row);
+				entries.push(cell);
+			}
+			if (entries.length == 0)
+				return;
+
+			var width = 0;
+			for (var w = 0; w < entries.length; w++)
+				width = Math.max(width, entries[w].outerWidth());
+
+			// move the form (and the ship images above it) right when the column does not fit left of the ship's cargo
+			var title = panel.children(".MoreTitle").first();
+			var images = title.find("img");
+			var available = plugin.valueTextLeft(form) - panel.offset().left - 2 * plugin.gap;
+			var shift = Math.ceil(width - available);
+			if (shift > 0) {
+				plugin.shiftElement(form, shift);
+				// the game's title has the target ship image first (absolute) and the player's ship image second (float)
+				images.each(function () {
+					var img = $(this);
+					if (img.css("position") == "absolute")
+						img.css("left", ((parseFloat(img.css("left")) || 0) + shift) + "px");
+					else
+						img.css("margin-left", ((parseFloat(img.css("margin-left")) || 0) + shift) + "px");
+				});
+			}
+
+			// right align the column just left of the ship's cargo
+			var columnRight = plugin.valueTextLeft(form) - plugin.gap;
+			var origin = panel.offset();
+			for (var c = 0; c < entries.length; c++)
+				entries[c].css("left", Math.round(columnRight - entries[c].outerWidth() - origin.left + panel.scrollLeft()) + "px");
+
+			// the planet icon in the title, centred over the column and in line with the ship images
+			var lineImg = images.first();
+			if (title.length > 0 && lineImg.length > 0) {
+				if (title.css("position") == "static")
+					title.css("position", "relative");
+				var imgRect = lineImg[0].getBoundingClientRect();
+				var size = imgRect.height || 30;
+				var titleOrigin = title.offset();
+				$("<img class='ShipTransferTrackerPlanet'/>")
+					.attr({ src: planet.img, title: planet.id + ": " + planet.name })
+					.css({
+						position: "absolute",
+						width: size + "px",
+						height: size + "px",
+						top: Math.round(imgRect.top + window.pageYOffset - titleOrigin.top) + "px",
+						left: Math.round(columnRight - width / 2 - size / 2 - titleOrigin.left) + "px"
+					})
+					.appendTo(title);
+			}
+
+			plugin.fitPanel(entries);
+		},
+
+		/**
+		 * Page x of the left edge of the leftmost ship cargo value text (.firstval) in the form
+		 */
+		valueTextLeft: function (form) {
+			var left = Infinity;
+			form.find(".formrow > .firstval").each(function () {
+				var range = document.createRange();
+				range.selectNodeContents(this);
+				var rect = range.getBoundingClientRect();
+				if (rect.width > 0)
+					left = Math.min(left, rect.left + window.pageXOffset);
+			});
+			if (left == Infinity)
+				left = form.offset().left;
+			return left;
+		},
+
+		/**
+		 * Move an element right by shift px, whatever its positioning
+		 */
+		shiftElement: function (el, shift) {
+			var position = el.css("position");
+			if (position == "relative") {
+				el.css("left", ((parseFloat(el.css("left")) || 0) + shift) + "px");
+			}
+			else if (position == "absolute" || position == "fixed") {
+				// the element may be anchored by "right", so pin it by "left" instead
+				var left = el.position().left;
+				el.css({ left: (left + shift) + "px", right: "auto" });
+			}
+			else {
+				// relative positioning moves it without changing the layout around it
+				el.css({ position: "relative", left: shift + "px" });
+			}
 		},
 
 		/**
@@ -434,19 +662,7 @@ function wrapper() { // wrapper for injection
 			var shift = Math.ceil(columnRight + plugin.gap - control.offset().left);
 			if (shift <= 0)
 				return;
-			var position = control.css("position");
-			if (position == "relative") {
-				control.css("left", ((parseFloat(control.css("left")) || 0) + shift) + "px");
-			}
-			else if (position == "absolute" || position == "fixed") {
-				// the buttons may be anchored by "right", so pin them by "left" instead
-				var left = control.position().left;
-				control.css({ left: (left + shift) + "px", right: "auto" });
-			}
-			else {
-				var margin = parseFloat(control.css("margin-left")) || 0;
-				control.css("margin-left", (margin + shift) + "px");
-			}
+			plugin.shiftElement(control, shift);
 		},
 
 		/**
