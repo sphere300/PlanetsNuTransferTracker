@@ -17,7 +17,15 @@ You also get:
 - **A header** in line with the target ship's image showing the target hull's max cargo and fuel.
 - **Hover breakdowns.** Hover over any total to see where the number comes from: what's on the target, each of your ships transferring to it (with the current ship marked "this ship"), and the total.
 
-The column refreshes every time you change something on the transfer screen. When it needs room, the plugin moves the transfer buttons to the right and widens the panel.
+### Transferring from your planet
+
+When your ship is at one of your own planets, a **planet column** appears to the left of your ship's cargo, with the planet's icon above it. It shows what's on the planet for each row.
+
+Once your ship has none of a resource left, transferring more of it takes it from the planet instead: it's loaded from the planet onto your ship and straight into the transfer to the other player's ship. The amount is only limited by what's on the planet, not by your ship's cargo hold, so a ship can pass on more than it can carry. Taking a transfer back returns what came from the planet to the planet first, then the rest to your ship.
+
+The planet column isn't shown in deep space or at a planet you don't own. Fighters and torpedoes aren't drawn from the planet.
+
+The columns refresh every time you change something on the transfer screen. When it needs room, the plugin moves the transfer buttons to the right and widens the panel.
 
 ## Installation
 
@@ -33,7 +41,7 @@ The script runs on `planets.nu`, `play.planets.nu`, `test.planets.nu` and `mobil
 2. Open the transfer screen and choose the foreign ship as the target.
 3. Enter your transfer amounts. The yellow column shows the target's projected totals.
 
-The plugin only reads data; it doesn't change your transfers or your orders.
+The total column only reads data. The planet column changes your orders only when you transfer a resource your ship has run out of: it loads that resource from your planet onto the ship, just as a planet-to-ship transfer would.
 
 ## Limitations
 
@@ -47,6 +55,8 @@ The script follows the standard NU plugin pattern. It injects a `wrapper` functi
 
 - On `processload`, it wraps `vgapTransferScreen.prototype.renderScreen` (once) so that `addTotalColumn` runs after every render of the transfer screen.
 - `incomingTransfers` goes through `vgap.myships` and adds up the `transfer*` fields of every ship whose `transfertargettype == 2` (ship) and `transfertargetid` matches the target. For the ship on screen it uses the screen's live values instead.
+- It also wraps the single-resource transfer methods (`transferNeut`, `transferDur`, `transferTrit`, `transferMoly`, `transferMoney`, `transferSupplies`, `transferClans`). `transferViaPlanet` handles a send when the ship has none of that resource left, at a planet you own, by taking it off the planet (`planet.changed = 1`) and adding it to the transfer. What it draws is remembered per ship and target until the next load, so taking a transfer back returns it to the planet first.
+- `addPlanetColumn` runs before `addTotalColumn`. When the column doesn't fit, it moves the form and the ship images right.
 - `cargoKnown` treats a target's cargo as known when you own it or when `ship.fullinfo === true`.
 - The cells are absolutely positioned on the transfer panel (`vgap.more`) and lined up with the game's rows, not inserted into them, so the game's own layout is left alone.
 
