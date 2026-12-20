@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name          Planets.nu - Ship Transfer Tracker Plugin
 // @namespace     planetsnu/shipTransferTracker
-// @version       1.1
-// @date          2026-12-11
+// @version       1.3
+// @date          2026-12-20
 // @author        sphere300
 // @description   Adds a column to the ship to foreign ship transfer screen that shows what the target ship will hold after this turn's transfers
 // @include       http://planets.nu/*
@@ -34,6 +34,11 @@ planet to the planet first. In deep space or at a foreign planet the column is n
 Change log:
 1.0    Initial release [2026-11-28]
 1.1    Planet column: transfer from your planet through the ship once the ship runs out [2026-12-11]
+1.2    Columns and panel width allow for the panel's UI scale, so the columns no longer overlap and the panel
+       is widened enough to fit them [2026-12-12]
+1.3    The total column starts right of the ship images, so its header no longer covers the target ship, and the
+       transfer buttons and panel move over to make room. The panel is widened only to the transfer buttons,
+       with no empty space to their right [2026-12-20]
 */
 function wrapper() { // wrapper for injection
 
@@ -42,7 +47,7 @@ function wrapper() { // wrapper for injection
 		return;
 	}
 
-	var plugin_version = 1.1;
+	var plugin_version = 1.3;
 
 	console.log("ShipTransferTracker plugin version: v" + plugin_version);
 
@@ -270,15 +275,17 @@ function wrapper() { // wrapper for injection
 			if (entries.length == 0)
 				return;
 
+			// page px throughout, divided by the scale when set as CSS
+			var scale = plugin.scale();
 			var width = 0;
 			for (var w = 0; w < entries.length; w++)
-				width = Math.max(width, entries[w].outerWidth());
+				width = Math.max(width, plugin.pageWidth(entries[w]));
 
 			// move the form (and the ship images above it) right when the column does not fit left of the ship's cargo
 			var title = panel.children(".MoreTitle").first();
 			var images = title.find("img");
-			var available = plugin.valueTextLeft(form) - panel.offset().left - 2 * plugin.gap;
-			var shift = Math.ceil(width - available);
+			var available = plugin.valueTextLeft(form) - panel.offset().left - 2 * plugin.gap * scale;
+			var shift = Math.ceil((width - available) / scale);
 			if (shift > 0) {
 				plugin.shiftElement(form, shift);
 				// the game's title has the target ship image first (absolute) and the player's ship image second (float)
@@ -292,10 +299,10 @@ function wrapper() { // wrapper for injection
 			}
 
 			// right align the column just left of the ship's cargo
-			var columnRight = plugin.valueTextLeft(form) - plugin.gap;
+			var columnRight = plugin.valueTextLeft(form) - plugin.gap * scale;
 			var origin = panel.offset();
 			for (var c = 0; c < entries.length; c++)
-				entries[c].css("left", Math.round(columnRight - entries[c].outerWidth() - origin.left + panel.scrollLeft()) + "px");
+				entries[c].css("left", Math.round((columnRight - plugin.pageWidth(entries[c]) - origin.left) / scale + panel.scrollLeft()) + "px");
 
 			// the planet icon in the title, centred over the column and in line with the ship images
 			var lineImg = images.first();
@@ -303,7 +310,7 @@ function wrapper() { // wrapper for injection
 				if (title.css("position") == "static")
 					title.css("position", "relative");
 				var imgRect = lineImg[0].getBoundingClientRect();
-				var size = imgRect.height || 30;
+				var size = imgRect.height ? imgRect.height / scale : 30;
 				var titleOrigin = title.offset();
 				$("<img class='ShipTransferTrackerPlanet'/>")
 					.attr({ src: planet.img, title: planet.id + ": " + planet.name })
@@ -311,8 +318,8 @@ function wrapper() { // wrapper for injection
 						position: "absolute",
 						width: size + "px",
 						height: size + "px",
-						top: Math.round(imgRect.top + window.pageYOffset - titleOrigin.top) + "px",
-						left: Math.round(columnRight - width / 2 - size / 2 - titleOrigin.left) + "px"
+						top: Math.round((imgRect.top + window.pageYOffset - titleOrigin.top) / scale) + "px",
+						left: Math.round((columnRight - width / 2 - titleOrigin.left) / scale - size / 2) + "px"
 					})
 					.appendTo(title);
 			}
@@ -511,8 +518,20 @@ function wrapper() { // wrapper for injection
 				"Cargo on " + target.name + " plus this turn's transfers from all your ships" :
 				"This turn's transfers from all your ships (the cargo on " + target.name + " is not known)";
 
-			// the column starts just right of the widest transfer value (its text, not its box)
-			var columnLeft = plugin.valueTextRight(form) + plugin.gap;
+			// the column starts just right of the widest transfer value (its text, not its box), and right of the
+			// ship images in the title so its header does not cover the target ship's image
+			var columnLeft = plugin.valueTextRight(form) + plugin.gap * plugin.scale();
+			vgap.more.children(".MoreTitle").first().find("img").not(".ShipTransferTrackerPlanet").each(function () {
+				var r = this.getBoundingClientRect();
+				if (r.width > 0)
+					columnLeft = Math.max(columnLeft, r.right + window.pageXOffset + plugin.gap * plugin.scale());
+			});
+
+			var targetHull = vgap.getHull(target.hullid);
+			// the most the target can hold, in grey after a total: "/1200"
+			var maxMark = function (max) {
+				return " <span style='font-size:11px;color:#999;'>/" + max + "</span>";
+			};
 
 			var cells = [];
 			var firstRow = null;
@@ -523,7 +542,9 @@ function wrapper() { // wrapper for injection
 					continue;
 				var total = incoming[r.field] + (known ? plugin.toNumber(target[r.field]) : 0);
 				var rowRect = plugin.textRect(row.children(".secondval")[0] || row[0]);
-				var cell = plugin.addCell(rowRect, total + unknownMark, tip, columnLeft);
+				// fuel goes in the fuel tank, so its row shows the tank's size
+				var fuelMax = r.field == "neutronium" && targetHull ? maxMark(targetHull.fueltank) : "";
+				var cell = plugin.addCell(rowRect, total + unknownMark + fuelMax, tip, columnLeft);
 				var label = row.children("label").text().trim() || r.field;
 				plugin.attachPopup(cell, plugin.breakdownHtml(label, [r.field], target, known, incoming), row);
 				cells.push(cell);
@@ -537,32 +558,24 @@ function wrapper() { // wrapper for injection
 				var field = plugin.cargoFields[c];
 				cargoTotal += incoming[field] + (known ? plugin.toNumber(target[field]) : 0);
 			}
-			var targetHull = vgap.getHull(target.hullid);
 			var totalRow = form.children("#totalnolabel");
 			if (totalRow.length > 0 && firstRow) {
-				var hold = "";
-				if (known && targetHull)
-					hold = " <span style='font-size:11px;color:#999;'>/" + targetHull.cargo + "</span>";
+				var hold = targetHull ? maxMark(targetHull.cargo) : "";
 				var totalCell = plugin.addCell(plugin.textRect(totalRow[0]), cargoTotal + unknownMark + hold, tip, columnLeft);
 				plugin.attachPopup(totalCell, plugin.breakdownHtml("Cargo", plugin.cargoFields, target, known, incoming));
 				cells.push(totalCell);
 			}
 
-			// header in the title row beside the target ship, in line with the column, with the target's max cargo and fuel
+			// header in the title row beside the target ship, in line with the column
 			if (firstRow) {
 				var headerText = "Total";
-				var headerTip = tip;
-				if (targetHull) {
-					headerText += " (" + targetHull.cargo + " cargo, " + targetHull.fueltank + " fuel)";
-					headerTip = "Max cargo and max fuel of " + target.name;
-				}
 				var title = vgap.more.children(".MoreTitle").first();
 				var targetImg = title.find("img").first();
 				var header;
 				if (targetImg.length > 0) {
 					var imgRect = targetImg[0].getBoundingClientRect();
 					header = plugin.addCell({ top: imgRect.top + window.pageYOffset, height: imgRect.height }, headerText,
-						headerTip, columnLeft, title);
+						tip, columnLeft, title);
 				}
 				else
 					header = plugin.addCell({ top: firstRow.top - 14, height: 14 }, headerText, tip, columnLeft);
@@ -620,16 +633,18 @@ function wrapper() { // wrapper for injection
 			if (panel.css("position") == "static")
 				panel.css("position", "relative");
 			var origin = panel.offset();
+			// page px to the panel's CSS px
+			var scale = plugin.scale();
 
 			var cell = $("<div class='ShipTransferTrackerTotal'></div>")
 				.html(html)
 				.attr("title", tip)
 				.css({
 					position: "absolute",
-					left: Math.round(pageLeft - origin.left + panel.scrollLeft()) + "px",
-					top: Math.round(rect.top - origin.top + panel.scrollTop()) + "px",
-					height: Math.round(rect.height) + "px",
-					"line-height": Math.round(rect.height) + "px",
+					left: Math.round((pageLeft - origin.left) / scale + panel.scrollLeft()) + "px",
+					top: Math.round((rect.top - origin.top) / scale + panel.scrollTop()) + "px",
+					height: Math.round(rect.height / scale) + "px",
+					"line-height": Math.round(rect.height / scale) + "px",
 					color: plugin.color,
 					"white-space": "nowrap",
 					"pointer-events": "none",
@@ -648,18 +663,19 @@ function wrapper() { // wrapper for injection
 			var control = $("#tcontrol");
 			if (control.length == 0 || cells.length == 0 || !control.is(":visible"))
 				return;
+			var scale = plugin.scale();
 			var columnRight = 0, columnTop = Infinity, columnBottom = 0;
 			for (var i = 0; i < cells.length; i++) {
-				var o = cells[i].offset();
-				columnRight = Math.max(columnRight, o.left + cells[i].outerWidth());
-				columnTop = Math.min(columnTop, o.top);
-				columnBottom = Math.max(columnBottom, o.top + cells[i].outerHeight());
+				var r = cells[i][0].getBoundingClientRect();
+				columnRight = Math.max(columnRight, r.right);
+				columnTop = Math.min(columnTop, r.top);
+				columnBottom = Math.max(columnBottom, r.bottom);
 			}
 			// only when the buttons sit beside the rows (not above or below them, as in the mobile layout)
-			var controlTop = control.offset().top;
-			if (controlTop >= columnBottom || controlTop + control.outerHeight() <= columnTop)
+			var controlRect = control[0].getBoundingClientRect();
+			if (controlRect.top >= columnBottom || controlRect.bottom <= columnTop)
 				return;
-			var shift = Math.ceil(columnRight + plugin.gap - control.offset().left);
+			var shift = Math.ceil((columnRight - controlRect.left) / scale + plugin.gap);
 			if (shift <= 0)
 				return;
 			plugin.shiftElement(control, shift);
@@ -672,18 +688,60 @@ function wrapper() { // wrapper for injection
 			var plugin = vgap.plugins["shipTransferTrackerPlugin"];
 			if (!vgap.more || vgap.more.length == 0 || cells.length == 0)
 				return;
-			var items = cells.slice();
+			var panel = vgap.more;
+			// page px; the panel's width is set in its own (unscaled) CSS px
+			var scale = plugin.scale();
+
+			// the width added on an earlier render, unless the game has since set the width itself
+			var width = panel.width();
+			var fit = panel.data("ShipTransferTrackerFit");
+			var widened = fit && fit.width == width ? fit.widened : 0;
+			var baseRight = panel[0].getBoundingClientRect().right - widened * scale;
+
+			var right = 0;
+			for (var i = 0; i < cells.length; i++)
+				right = Math.max(right, cells[i][0].getBoundingClientRect().right + 2 * plugin.gap * scale);
+			// the buttons themselves, not their box: the box can reach further right than the buttons
 			var control = $("#tcontrol");
-			if (control.length > 0 && control.is(":visible"))
-				items.push(control);
-			var panelRight = vgap.more.offset().left + vgap.more.innerWidth();
-			var needed = 0;
-			for (var i = 0; i < items.length; i++) {
-				var right = items[i].offset().left + items[i].outerWidth() + plugin.gap;
-				needed = Math.max(needed, right - panelRight);
+			if (control.length > 0 && control.is(":visible")) {
+				var buttonsRight = 0;
+				control.children(":visible").each(function () {
+					var r = this.getBoundingClientRect();
+					if (r.width > 0)
+						buttonsRight = Math.max(buttonsRight, r.right);
+				});
+				if (buttonsRight == 0)
+					buttonsRight = control[0].getBoundingClientRect().right;
+				right = Math.max(right, buttonsRight + plugin.gap * scale);
 			}
-			if (needed > 0)
-				vgap.more.width(vgap.more.width() + Math.ceil(needed));
+
+			// recomputed from the game's own width on every render, so the panel never keeps more than it needs
+			var add = Math.max(0, Math.ceil((right - baseRight) / scale));
+			if (add != widened)
+				panel.width(width - widened + add);
+			panel.data("ShipTransferTrackerFit", { width: panel.width(), widened: add });
+		},
+
+		/**
+		 * The panel's on-screen scale (it is drawn with a CSS transform): page px per CSS px.
+		 * Page positions and sizes are divided by it before they are set as CSS.
+		 */
+		scale: function () {
+			var panel = vgap.more;
+			if (panel && panel.length > 0 && panel.outerWidth() > 0) {
+				var s = panel[0].getBoundingClientRect().width / panel.outerWidth();
+				if (s > 0)
+					return s;
+			}
+			var v = Number(vgap.scale);
+			return v > 0 ? v : 1;
+		},
+
+		/**
+		 * Width of an element on the page (after the panel's scale)
+		 */
+		pageWidth: function (el) {
+			return el[0].getBoundingClientRect().width;
 		},
 
 		toNumber: function (value) {

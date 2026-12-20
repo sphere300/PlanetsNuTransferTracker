@@ -13,8 +13,9 @@ On the ship-to-foreign-ship transfer screen, the plugin adds a **yellow "Total" 
 
 You also get:
 
-- **A cargo total row** that sums the cargo-hold items (duranium, tritanium, molybdenum, supplies, clans, ammo). When the target's cargo is known, it also shows the hold size, e.g. `180 /200`.
-- **A header** in line with the target ship's image showing the target hull's max cargo and fuel.
+- **A cargo total row** that sums the cargo-hold items (duranium, tritanium, molybdenum, supplies, clans, ammo), followed by the target hull's hold size, e.g. `180 /200`.
+- **The fuel tank size** beside the neutronium total, e.g. `90 /250`.
+- **A "Total" header** in line with the target ship's image.
 - **Hover breakdowns.** Hover over any total to see where the number comes from: what's on the target, each of your ships transferring to it (with the current ship marked "this ship"), and the total.
 
 ### Transferring from your planet
